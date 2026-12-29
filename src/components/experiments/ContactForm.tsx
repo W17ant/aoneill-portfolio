@@ -1,4 +1,4 @@
-/** ContactForm - Plain, accessible contact form posting to /api/contact (works without JS) */
+/** ContactForm - Plain, accessible contact form posting to /api/contact */
 
 'use client';
 
@@ -14,7 +14,7 @@ type Errors = Partial<Record<FieldName, string>>;
 type Status = 'idle' | 'sending' | 'success' | 'error';
 
 /** Result passed in from the server after a no-JS form post redirect. */
-export type ContactFormInitialResult = 'sent' | 'rate' | 'validation' | 'server' | null;
+export type ContactFormInitialResult = 'sent' | 'rate' | 'validation' | 'server' | 'blocked' | null;
 
 const EMPTY: Values = { name: '', email: '', subject: '', message: '' };
 
@@ -69,6 +69,7 @@ const SERVER_MESSAGES: Record<Exclude<ContactFormInitialResult, 'sent' | null>, 
   rate: 'Too many messages from your connection recently. Please try again later, or email me directly.',
   validation: 'Some fields were missing or invalid. Please check them and send again.',
   server: 'Your message could not be sent. Please try again, or email me directly.',
+  blocked: 'Your message was stopped by the spam check. Please email me directly instead.',
 };
 
 /* ###########################################################
@@ -93,8 +94,9 @@ const inputClass =
 
 /**
  * Default contact form. Server-rendered as a real <form> that posts to
- * /api/contact, so it works before (or without) hydration; once JS loads it
- * submits via fetch with inline validation and live status announcements.
+ * /api/contact; once JS loads it submits via fetch with inline validation and
+ * live status announcements. Without JS the spam check stops the post, so the
+ * form says to email instead.
  * @param initialResult - outcome of a no-JS submission, read from the URL by the page
  */
 export default function ContactForm({ initialResult = null }: { initialResult?: ContactFormInitialResult }) {
@@ -172,6 +174,7 @@ export default function ContactForm({ initialResult = null }: { initialResult?: 
         if (response.status === 429) {
           throw new Error(data.message ? `Too many messages recently. ${data.message}, or email me directly.` : SERVER_MESSAGES.rate);
         }
+        if (response.status === 403) throw new Error(SERVER_MESSAGES.blocked);
         if (response.status === 400 && data.error) throw new Error(`${data.error}.`);
         throw new Error(SERVER_MESSAGES.server);
       }
@@ -280,6 +283,11 @@ export default function ContactForm({ initialResult = null }: { initialResult?: 
       <p className="text-sm mb-6" style={{ color: 'var(--ink-secondary)' }}>
         All fields are required unless marked optional.
       </p>
+      <noscript>
+        <p className="text-sm font-medium mb-6" style={{ color: 'var(--ink)' }}>
+          This form needs JavaScript. Please email me directly instead.
+        </p>
+      </noscript>
 
       {/* Honeypot: hidden from people and assistive tech; bots tend to fill every field */}
       <div aria-hidden="true" className="absolute -left-[9999px] w-px h-px overflow-hidden">

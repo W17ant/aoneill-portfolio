@@ -3,18 +3,20 @@
    ###   CONTACT API ROUTE - Email handling endpoint        ###
    ###   Processes contact form submissions via Resend      ###
    ###   Accepts JSON (JS form) and form-encoded (no-JS)    ###
-   ###   Last Updated: 11-11-2026                           ###
+   ###   Last Updated: 29-12-2026                           ###
    ########################################################### */
 
 /* ###########################################################
    ###   1. Imports                                         ###
    ########################################################### */
 
+import { checkBotId } from 'botid/server';
 import { Resend } from 'resend';
 import { NextResponse } from 'next/server';
 import { checkRateLimit, getClientIP } from '@/lib/rateLimit';
 import { isOriginAllowed, corsBlockedResponse, handlePreflight } from '@/lib/cors';
-import { isValidEmail, mailboxKey } from '@/lib/email';
+import { isValidEmail } from '@/lib/email';
+import { BOT_CHECK_LEVEL } from '@/lib/botCheck';
 
 /* ###########################################################
    ###   2. Configuration                                   ###
@@ -32,23 +34,13 @@ const getResendClient = () => {
 const RATE_LIMIT_MAX = 3;
 const RATE_LIMIT_WINDOW = 60 * 60 * 1000; // 1 hour
 
-// Why: the auto-reply sends mail from this domain to whatever address was
-// typed in, so it is a relay risk. Cap it per recipient (one per day, so
-// rotating IPs can't flood a single inbox) and globally (so rotating
-// addresses can't burn the domain's sending reputation). When a cap is hit
-// the notification to Antony still goes out; only the auto-reply is skipped.
-const AUTO_REPLY_PER_ADDRESS_MAX = 1;
-const AUTO_REPLY_PER_ADDRESS_WINDOW = 24 * 60 * 60 * 1000; // 24 hours
-const AUTO_REPLY_GLOBAL_MAX = 20; // Why: well above real enquiry volume
-const AUTO_REPLY_GLOBAL_WINDOW = 60 * 60 * 1000; // 1 hour
-
 // Used when the optional subject field is left blank
 const DEFAULT_SUBJECT = 'Portfolio enquiry';
 
 // Where no-JS form posts are sent back to (see respond())
 const CONTACT_PAGE_PATH = '/contact/';
 
-type ErrorCode = 'rate' | 'validation' | 'server';
+type ErrorCode = 'rate' | 'validation' | 'server' | 'blocked';
 
 /* ###########################################################
    ###   3. Helper Functions                               ###
@@ -82,6 +74,22 @@ async function readBody(request: Request, formPost: boolean): Promise<Record<str
     );
   }
   return request.json();
+}
+
+/**
+ * Whether Vercel BotID says this request came from a bot. A request without
+ * the browser's proof (a script, or a form post with JavaScript off) counts as one.
+ * @returns false when the check itself fails
+ */
+async function isBot(): Promise<boolean> {
+  try {
+    return (await checkBotId({ advancedOptions: { checkLevel: BOT_CHECK_LEVEL } })).isBot;
+  } catch (error) {
+    // Why let it through: some spam is better than losing a real enquiry
+    // because the checking service is down
+    console.error('Bot check failed, message let through:', error);
+    return false;
+  }
 }
 
 /** Coerce an unknown body field to a trimmed string. */
@@ -175,6 +183,16 @@ export async function POST(request: Request) {
     }
 
     /* ========================================
+       Bot check
+       ======================================== */
+    // Why say so rather than pretend it was sent: a real person stopped by
+    // mistake needs to know to email instead
+    if (await isBot()) {
+      console.log('Bot check stopped a submission from IP:', clientIP);
+      return respond(request, formPost, 403, { error: 'Blocked by the spam check' }, 'blocked');
+    }
+
+    /* ========================================
        Validate input
        ======================================== */
     const invalid = (error: string) => respond(request, formPost, 400, { error }, 'validation');
@@ -211,6 +229,8 @@ export async function POST(request: Request) {
     /* ========================================
        Send notification to you
        ======================================== */
+    // Why nothing goes to the sender: spammers type in strangers' addresses,
+    // so an automatic reply would email people who never wrote
     const { error: notifyError } = await getResendClient().emails.send({
       from: 'Antony O\'Neill <Antony@aoneill.co.uk>',
       to: ['Antony@aoneill.co.uk'],
@@ -241,59 +261,6 @@ export async function POST(request: Request) {
     if (notifyError) {
       console.error('Failed to send notification:', notifyError);
       return respond(request, formPost, 500, { error: 'Failed to send email' }, 'server');
-    }
-
-    /* ========================================
-       Send auto-reply to the sender
-       ======================================== */
-    // Why: content-minimal on purpose. Nothing the submitter typed (name,
-    // subject, message) is echoed back, so the form can't be used to deliver
-    // attacker-written text from this domain to an arbitrary inbox.
-    // Why mailboxKey: the cap is per inbox, so +tags, case and Gmail dots
-    // can't be varied to get another auto-reply into the same inbox
-    const recipientKey = `autoreply:${mailboxKey(email)}`;
-    const perAddress = checkRateLimit(recipientKey, AUTO_REPLY_PER_ADDRESS_MAX, AUTO_REPLY_PER_ADDRESS_WINDOW);
-    const globalCap = perAddress.success
-      ? checkRateLimit('autoreply:global', AUTO_REPLY_GLOBAL_MAX, AUTO_REPLY_GLOBAL_WINDOW)
-      : perAddress;
-
-    if (perAddress.success && globalCap.success) {
-      const { error: replyError } = await getResendClient().emails.send({
-        from: 'Antony O\'Neill <Antony@aoneill.co.uk>',
-        to: [email],
-        subject: 'Thanks for getting in touch',
-        text:
-          'Hi,\n\n' +
-          'Thanks for your message through aoneill.co.uk. I have received it and will reply as soon as I can.\n\n' +
-          'If you did not send this, you can ignore this email.\n\n' +
-          'Antony O\'Neill\n' +
-          'ML & Software Engineer, Manchester, UK\n' +
-          'https://aoneill.co.uk',
-        html: `
-        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; color: #1e293b;">
-          <div style="background: #ffffff; padding: 30px; border: 1px solid #e2e8f0; border-radius: 12px;">
-            <p style="font-size: 16px; line-height: 1.6; margin: 0 0 16px 0;">Hi,</p>
-            <p style="color: #475569; font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">
-              Thanks for your message through aoneill.co.uk. I have received it and will reply as soon as I can.
-            </p>
-            <p style="color: #64748b; font-size: 13px; line-height: 1.6; margin: 0 0 24px 0;">
-              If you did not send this, you can ignore this email.
-            </p>
-            <p style="color: #475569; font-size: 15px; line-height: 1.6; margin: 0;">
-              Antony O'Neill<br>
-              <span style="color: #64748b; font-size: 13px;">ML &amp; Software Engineer, Manchester, UK</span><br>
-              <a href="https://aoneill.co.uk" style="color: #1e40af; text-decoration: none; font-size: 13px;">aoneill.co.uk</a>
-            </p>
-          </div>
-        </div>
-      `,
-      });
-
-      // Why: the enquiry already reached Antony, so a failed auto-reply is
-      // logged rather than reported to the user as a failed submission.
-      if (replyError) console.error('Failed to send auto-reply:', replyError);
-    } else {
-      console.log('Auto-reply skipped (rate limited) for submission from IP:', clientIP);
     }
 
     return respond(request, formPost, 200, { success: true }, undefined, {
