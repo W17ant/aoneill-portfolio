@@ -2,7 +2,7 @@
    ###   ANTONY O'NEILL - PORTFOLIO                         ###
    ###   CONTACT PAGE - Plain contact form (default),       ###
    ###   optional terminal mode, direct email & socials     ###
-   ###   Last Updated: 17-10-2026                           ###
+   ###   Last Updated: 29-12-2026                           ###
    ########################################################### */
 
 import { availability } from '@/lib/availability';
@@ -39,7 +39,7 @@ export const metadata = {
 function parseResult(params: Record<string, string | string[] | undefined>): ContactFormInitialResult {
   if (params.sent === '1') return 'sent';
   const error = params.error;
-  return error === 'rate' || error === 'validation' || error === 'server' ? error : null;
+  return error === 'rate' || error === 'validation' || error === 'server' || error === 'blocked' ? error : null;
 }
 
 const SOCIAL_LINKS = [
